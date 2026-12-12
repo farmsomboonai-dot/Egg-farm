@@ -208,7 +208,8 @@ async function sbFlush() {
       meta[key] = metaNow; okCount++;
       // เอาผลรวม (union ของทุกเครื่อง) กลับลง localStorage เพื่อให้เครื่องนี้ converge — กัน mount เขียนทับ
       if (merged && typeof merged === "object") {
-        const str = JSON.stringify(merged);
+        // ผลรวมจากคลาวด์มีครบทุกใบ — ตัดก่อนเขียนลงเครื่อง ไม่งั้นพื้นที่เต็มเหมือนเดิม
+        const str = JSON.stringify(sbPruneLocal(key, merged));
         __sbBase[key] = str;   // คลาวด์ถือค่านี้อยู่แล้ว — ใช้เป็นฐานเทียบ delta รอบหน้า
         if (str !== __sbLast[key]) {
           __sbHydrating = true;
@@ -264,7 +265,49 @@ function sbDayHasEggs(arr) {
     return sum(g["เบอร์"]) + sum(g["คละ"]) + sum(g["ตกเกรด"]) + sum(h && h.pickBack) > 0;
   });
 }
+/* 🧹 เก็บบิลในเครื่องเท่าที่จำเป็น — ส่วนเกินอยู่บนคลาวด์ครบ
+   LOCAL_KEEP_DAYS ปรับได้ที่เดียว · ขึ้นเลขนี้ถ้าอยากเห็นย้อนหลังมากขึ้นแลกกับพื้นที่ */
+const LOCAL_KEEP_DAYS = 60;
+function sbCutoffDay() {
+  const d = new Date(Date.now() - LOCAL_KEEP_DAYS * 86400000);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+// อ่านค่าคู่กันจาก localStorage แบบไม่พัง (ใช้ตัดสินว่าบิลไหนยังค้างชำระ)
+function sbReadLS(key, fb) {
+  try { const v = JSON.parse(localStorage.getItem(key)); return v == null ? fb : v; } catch (e) { return fb; }
+}
+function sbPruneLocal(key, val) {
+  try {
+    if (key === "eggBills") {
+      if (!Array.isArray(val) || val.length < 300) return val;   // น้อยอยู่แล้ว ไม่ต้องตัด
+      const cut = sbCutoffDay();
+      const pay = sbReadLS("eggPayments", {}) || {};
+      const out = val.filter((b) => {
+        if (!b || typeof b !== "object") return true;
+        const wd = b.workDay || "";
+        if (!wd || wd >= cut) return true;                       // อยู่ในช่วงที่เก็บ หรือไม่มีวันที่ → เก็บไว้
+        if (b.cancelled) return false;                           // ใบยกเลิกเก่า ตัดได้
+        const paid = (pay[b.no] && parseFloat(pay[b.no].paid)) || 0;
+        return paid < (parseFloat(b.total) || 0) - 0.005;        // ยังค้างชำระ → เก็บไว้เสมอ
+      });
+      if (out.length !== val.length) console.log("[เครื่อง] 🧹 เก็บบิลในเครื่อง " + out.length + "/" + val.length + " ใบ (ที่เหลืออยู่บนคลาวด์ครบ)");
+      return out;
+    }
+    if (key === "eggPayments") {
+      if (!val || typeof val !== "object" || Array.isArray(val)) return val;
+      const bills = sbReadLS("eggBills", []);
+      if (!Array.isArray(bills) || !bills.length) return val;    // ยังไม่รู้รายการบิล → อย่าเพิ่งตัด
+      const keep = new Set(bills.map((b) => b && b.no).filter(Boolean));
+      const out = {}; let dropped = 0;
+      Object.keys(val).forEach((k) => { if (keep.has(k)) out[k] = val[k]; else dropped++; });
+      if (dropped) console.log("[เครื่อง] 🧹 ตัดการรับชำระของบิลที่ไม่ได้เก็บในเครื่อง " + dropped + " รายการ");
+      return dropped ? out : val;
+    }
+  } catch (e) {}
+  return val;
+}
 function sbSanitize(key, val) {
+  if (key === "eggBills" || key === "eggPayments") return sbPruneLocal(key, val);
   if (key !== "eggProduction" || !val || typeof val !== "object" || Array.isArray(val)) return val;
   let maxDay = "9999-12-31";
   try { const t = new Date(Date.now() + 86400000); maxDay = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0"); } catch (e) {}
@@ -476,7 +519,33 @@ if (typeof window !== "undefined" && !window.__eggSyncWrapped) {
   window.__eggSyncWrapped = true;
   try {
     const __origSet = localStorage.setItem.bind(localStorage);
-    localStorage.setItem = function (k, v) { __origSet(k, v); try { sbQueueKey(k, v); } catch (e) {} };
+    localStorage.setItem = function (k, v) {
+      /* 🧹 ตัดบิล/การชำระเก่าก่อนเขียนลงเครื่องเสมอ — ไม่ว่าจะมาจากแอปเองหรือจากการซิงก์
+         เป็นทางผ่านเดียวของทุกการเขียน จึงกันพื้นที่เต็มได้ครบทุกเส้นทาง
+         (หน่วยความจำหน้าจอยังถือครบ แค่สำเนาในเครื่องที่ตัด · คลาวด์ครบเสมอ) */
+      let out = v;
+      if ((k === "eggBills" || k === "eggPayments") && typeof v === "string" && v.length > 400000) {
+        try {
+          const pruned = sbPruneLocal(k, JSON.parse(v));
+          const s2 = JSON.stringify(pruned);
+          if (s2 && s2.length < v.length) out = s2;
+        } catch (e) {}
+      }
+      /* 🚨 พื้นที่เต็มต้องไม่เงียบ — 12 ธ.ค. 69 การรับชำระเขียนไม่ลงแล้วไม่มีใครรู้ 3 วัน
+         เสมียนกดปิดบิลซ้ำ 5 ครั้ง จอขึ้นว่าสำเร็จทุกครั้งแต่ข้อมูลไม่เคยถูกบันทึก */
+      try { __origSet(k, out); }
+      catch (err) {
+        try { window.__eggLSFull = { key: k, at: Date.now() }; } catch (e2) {}
+        console.error("[เครื่อง] ❌ เขียนข้อมูลลงเครื่องไม่สำเร็จ (พื้นที่เต็ม):", k, err && err.name);
+        try {
+          window.alert("⛔ บันทึกลงเครื่องไม่สำเร็จ — พื้นที่เก็บข้อมูลเต็ม\n\n"
+            + "ข้อมูลที่เพิ่งกดบันทึก (" + (ACTIVITY_KEY_LABELS[k] || k) + ") ยังไม่ถูกบันทึกจริง\n"
+            + "อย่าเพิ่งปิดหน้าต่าง — แจ้งเจ้าของฟาร์มทันที");
+        } catch (e3) {}
+        throw err;
+      }
+      try { sbQueueKey(k, out); } catch (e) {}
+    };
   } catch (e) {}
 }
 
