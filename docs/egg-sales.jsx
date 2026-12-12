@@ -121,8 +121,11 @@ const SB_QUEUE_LS = "sjfSyncQueue";
 function sbSaveQueue() {
   try {
     const k = Object.keys(__sbQueue);
-    if (!k.length) localStorage.removeItem(SB_QUEUE_LS);
-    else localStorage.setItem(SB_QUEUE_LS, JSON.stringify(__sbQueue));
+    if (!k.length) { localStorage.removeItem(SB_QUEUE_LS); return; }
+    /* เก็บแค่ "ชื่อคีย์ที่ค้างส่ง" ไม่เก็บสำเนาข้อมูล
+       เดิมเก็บทั้งก้อน → บิล 1.7 MB ในคิวกินพื้นที่ซ้ำอีก 1.7 MB จนเต็ม (12 ธ.ค. 69)
+       ค่าในคิวเท่ากับค่าใน localStorage เสมอ (ตั้งพร้อมกันทุกจุด) จึงอ่านกลับได้ */
+    localStorage.setItem(SB_QUEUE_LS, JSON.stringify(k));
   } catch (e) {}
 }
 function sbLoadQueue() {
@@ -130,7 +133,16 @@ function sbLoadQueue() {
     const s = localStorage.getItem(SB_QUEUE_LS); if (!s) return 0;
     const q = JSON.parse(s); if (!q || typeof q !== "object") return 0;
     let n = 0;
-    Object.keys(q).forEach((k) => { if (!(k in __sbQueue)) { __sbQueue[k] = q[k]; n++; } });
+    // รูปแบบใหม่ = อาเรย์ชื่อคีย์ (อ่านข้อมูลจาก localStorage) · รูปแบบเก่า = ออบเจกต์ที่มีข้อมูลในตัว
+    const keys = Array.isArray(q) ? q : Object.keys(q);
+    keys.forEach((k) => {
+      if (k in __sbQueue) return;
+      let v;
+      if (!Array.isArray(q)) v = q[k];
+      else { try { v = JSON.parse(localStorage.getItem(k)); } catch (e) { v = undefined; } }
+      if (v === undefined || v === null) return;
+      __sbQueue[k] = v; n++;
+    });
     if (n) { __sbStatPending(); console.log("[sync] กู้คิวค้างส่งจากครั้งก่อน " + n + " รายการ"); }
     return n;
   } catch (e) { return 0; }
@@ -535,6 +547,13 @@ if (typeof window !== "undefined" && !window.__eggSyncWrapped) {
          เสมียนกดปิดบิลซ้ำ 5 ครั้ง จอขึ้นว่าสำเร็จทุกครั้งแต่ข้อมูลไม่เคยถูกบันทึก */
       try { __origSet(k, out); }
       catch (err) {
+        /* คิวรอส่งเต็ม = กู้ได้เอง ไม่ต้องขวางงาน — ล้างรูปแบบเก่าที่กินที่ทิ้งแล้วเขียนใหม่ */
+        if (k === SB_QUEUE_LS) {
+          try { __origSet(k, JSON.stringify(Object.keys(__sbQueue))); return; } catch (e4) {}
+          try { localStorage.removeItem(SB_QUEUE_LS); } catch (e5) {}
+          console.warn("[เครื่อง] คิวรอส่งเต็ม — ล้างคิวแล้ว ข้อมูลจริงยังอยู่ครบ");
+          return;
+        }
         try { window.__eggLSFull = { key: k, at: Date.now() }; } catch (e2) {}
         console.error("[เครื่อง] ❌ เขียนข้อมูลลงเครื่องไม่สำเร็จ (พื้นที่เต็ม):", k, err && err.name);
         try {
@@ -14553,6 +14572,9 @@ async function __hydrate() {
   let waitMs = 15000;
   try { waitMs = Object.keys(JSON.parse(localStorage.getItem("eggSyncMeta") || "{}")).length > 0 ? 3500 : 15000; } catch (e) {}
   const queued0 = sbLoadQueue();   // 💾 กู้คิวค้างส่งจากครั้งก่อนก่อนดึงคลาวด์ (ต้องมาก่อน จะได้ไม่โดนพิจารณาว่าไม่มี)
+  /* 🧹 เขียนคิวทับด้วยรูปแบบใหม่ทันที — คิวรูปแบบเก่าเก็บสำเนาข้อมูลทั้งก้อน (บิล 1.7 MB)
+     เครื่องที่พื้นที่เต็มจะได้ที่คืนทันทีที่เปิดแอป ไม่ต้องให้พนักงานไปล้างเอง (12 ธ.ค. 69) */
+  try { sbSaveQueue(); } catch (e) {}
   try { await Promise.race([pullFromCloud().catch(() => {}), new Promise((r) => setTimeout(r, waitMs))]); } catch (e) {}
   // ดึงเสร็จแล้วค่อยส่งของค้างขึ้น (ก่อนดึงสำเร็จ __sbSafe ยังปิด ส่งไม่ได้)
   if (queued0) try { setTimeout(() => sbFlush(), 2500); } catch (e) {}
