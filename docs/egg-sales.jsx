@@ -305,21 +305,15 @@ function sbPruneLocal(key, val) {
       if (out.length !== val.length) console.log("[เครื่อง] 🧹 เก็บบิลในเครื่อง " + out.length + "/" + val.length + " ใบ (ที่เหลืออยู่บนคลาวด์ครบ)");
       return out;
     }
-    if (key === "eggPayments") {
-      if (!val || typeof val !== "object" || Array.isArray(val)) return val;
-      const bills = sbReadLS("eggBills", []);
-      if (!Array.isArray(bills) || !bills.length) return val;    // ยังไม่รู้รายการบิล → อย่าเพิ่งตัด
-      const keep = new Set(bills.map((b) => b && b.no).filter(Boolean));
-      const out = {}; let dropped = 0;
-      Object.keys(val).forEach((k) => { if (keep.has(k)) out[k] = val[k]; else dropped++; });
-      if (dropped) console.log("[เครื่อง] 🧹 ตัดการรับชำระของบิลที่ไม่ได้เก็บในเครื่อง " + dropped + " รายการ");
-      return dropped ? out : val;
-    }
+    /* ⚠️ ห้ามตัดข้อมูลการรับชำระเด็ดขาด
+       12 ธ.ค. 69: เคยตัดแล้วพัง — ตัวตัดบิลใช้ "ยังค้างชำระไหม" เป็นเกณฑ์
+       พอการชำระถูกตัดไปก่อน บิลเก่าเลยดูค้างชำระหมด ไม่ถูกตัด และจอขึ้นค้างชำระ 115 ล้าน
+       การชำระกินแค่ ~734 KB รับได้สบาย เก็บครบไว้ดีกว่าเสี่ยง */
   } catch (e) {}
   return val;
 }
 function sbSanitize(key, val) {
-  if (key === "eggBills" || key === "eggPayments") return sbPruneLocal(key, val);
+  if (key === "eggBills") return sbPruneLocal(key, val);
   if (key !== "eggProduction" || !val || typeof val !== "object" || Array.isArray(val)) return val;
   let maxDay = "9999-12-31";
   try { const t = new Date(Date.now() + 86400000); maxDay = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0"); } catch (e) {}
@@ -536,7 +530,7 @@ if (typeof window !== "undefined" && !window.__eggSyncWrapped) {
          เป็นทางผ่านเดียวของทุกการเขียน จึงกันพื้นที่เต็มได้ครบทุกเส้นทาง
          (หน่วยความจำหน้าจอยังถือครบ แค่สำเนาในเครื่องที่ตัด · คลาวด์ครบเสมอ) */
       let out = v;
-      if ((k === "eggBills" || k === "eggPayments") && typeof v === "string" && v.length > 400000) {
+      if (k === "eggBills" && typeof v === "string" && v.length > 400000) {
         try {
           const pruned = sbPruneLocal(k, JSON.parse(v));
           const s2 = JSON.stringify(pruned);
